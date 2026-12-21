@@ -25,6 +25,13 @@ import pandas as pd
 # Only stocks with valid current rollover and
 # complete six-month average receive a rank.
 #
+# Export:
+#   SYMBOL
+#   ROLLOVER_PCT
+#   AVG_ROLL_6M
+#   RANK
+#   DIFF
+#
 # Source files are read-only.
 # Existing output is never overwritten.
 # ============================================================
@@ -51,7 +58,7 @@ AVERAGE_FILE = (
     FEATURES_DIR / "average_rollover_20261123.csv"
 )
 
-# New output
+# Output
 OUTPUT_FILE = (
     FEATURES_DIR / "rollover_diff_rank_20261123.csv"
 )
@@ -64,7 +71,9 @@ OUTPUT_FILE = (
 def load_current_rollover():
 
     if not CURRENT_FILE.is_file():
-        raise FileNotFoundError(CURRENT_FILE)
+        raise FileNotFoundError(
+            f"Current rollover file not found: {CURRENT_FILE}"
+        )
 
     df = pd.read_csv(
         CURRENT_FILE,
@@ -82,7 +91,8 @@ def load_current_rollover():
 
     if missing:
         raise ValueError(
-            f"Current rollover file missing: {sorted(missing)}"
+            f"Current rollover file missing columns: "
+            f"{sorted(missing)}"
         )
 
     df["SYMBOL"] = (
@@ -98,10 +108,24 @@ def load_current_rollover():
     )
 
     if df["SYMBOL"].isna().any():
-        raise ValueError("Blank symbols in current rollover.")
+        raise ValueError(
+            "Blank symbols found in current rollover file."
+        )
+
+    if df["SYMBOL"].eq("").any():
+        raise ValueError(
+            "Empty symbols found in current rollover file."
+        )
 
     if df["SYMBOL"].duplicated().any():
-        raise ValueError("Duplicate symbols in current rollover.")
+        duplicates = (
+            df.loc[df["SYMBOL"].duplicated(), "SYMBOL"]
+            .tolist()
+        )
+
+        raise ValueError(
+            f"Duplicate symbols in current rollover: {duplicates}"
+        )
 
     dates = (
         pd.to_datetime(
@@ -118,7 +142,9 @@ def load_current_rollover():
             "Expected exactly one current trading date."
         )
 
-    return df, pd.Timestamp(dates[0])
+    trade_date = pd.Timestamp(dates[0])
+
+    return df, trade_date
 
 
 # ------------------------------------------------------------
@@ -128,7 +154,9 @@ def load_current_rollover():
 def load_average_rollover():
 
     if not AVERAGE_FILE.is_file():
-        raise FileNotFoundError(AVERAGE_FILE)
+        raise FileNotFoundError(
+            f"Average rollover file not found: {AVERAGE_FILE}"
+        )
 
     df = pd.read_csv(
         AVERAGE_FILE,
@@ -146,7 +174,8 @@ def load_average_rollover():
 
     if missing:
         raise ValueError(
-            f"Average rollover file missing: {sorted(missing)}"
+            f"Average rollover file missing columns: "
+            f"{sorted(missing)}"
         )
 
     df["SYMBOL"] = (
@@ -161,11 +190,30 @@ def load_average_rollover():
         errors="coerce",
     )
 
+    df["VALID_MONTH_COUNT"] = pd.to_numeric(
+        df["VALID_MONTH_COUNT"],
+        errors="coerce",
+    )
+
     if df["SYMBOL"].isna().any():
-        raise ValueError("Blank symbols in average rollover.")
+        raise ValueError(
+            "Blank symbols found in average rollover file."
+        )
+
+    if df["SYMBOL"].eq("").any():
+        raise ValueError(
+            "Empty symbols found in average rollover file."
+        )
 
     if df["SYMBOL"].duplicated().any():
-        raise ValueError("Duplicate symbols in average rollover.")
+        duplicates = (
+            df.loc[df["SYMBOL"].duplicated(), "SYMBOL"]
+            .tolist()
+        )
+
+        raise ValueError(
+            f"Duplicate symbols in average rollover: {duplicates}"
+        )
 
     return df
 
@@ -202,8 +250,25 @@ def match_datasets(current, average):
     # Both datasets must represent the same stock universe.
     if not result["_merge"].eq("both").all():
 
+        current_only = (
+            result.loc[
+                result["_merge"].eq("left_only"),
+                "SYMBOL",
+            ].tolist()
+        )
+
+        average_only = (
+            result.loc[
+                result["_merge"].eq("right_only"),
+                "SYMBOL",
+            ].tolist()
+        )
+
         raise ValueError(
-            "Current and average rollover stock universes do not match."
+            "Current and average rollover stock universes "
+            "do not match.\n"
+            f"Only in current file: {current_only}\n"
+            f"Only in average file: {average_only}"
         )
 
     result = result.drop(columns="_merge")
@@ -217,13 +282,13 @@ def match_datasets(current, average):
 
 def calculate_diff(df):
 
-    # A DIFF is valid only when both current rollover
-    # and the complete six-month average are available.
+    # Current rollover must be valid.
     valid_current = (
         df["ROLLOVER_STATUS"].eq("VALID")
         & df["ROLLOVER_PCT"].notna()
     )
 
+    # Average rollover must have all six valid months.
     valid_average = (
         df["AVG_ROLL_STATUS"].eq("VALID_6M")
         & df["AVG_ROLL_6M"].notna()
@@ -242,7 +307,8 @@ def calculate_diff(df):
         - df.loc[valid, "AVG_ROLL_6M"]
     )
 
-    # Explain why a DIFF is unavailable.
+    # Internal diagnostic status.
+    # This column is NOT exported.
     df["DIFF_STATUS"] = "BOTH_UNAVAILABLE"
 
     df.loc[
@@ -278,11 +344,11 @@ def calculate_rank(df):
 
     valid = df["DIFF_STATUS"].eq("VALID")
 
-    # Highest DIFF gets Rank 1.
+    # Highest DIFF receives Rank 1.
     #
     # method="min":
-    # If two stocks tie for Rank 1,
-    # both receive Rank 1 and the next rank is 3.
+    # Two stocks tied at Rank 1 both receive Rank 1.
+    # The next rank will then be Rank 3.
     ranks = (
         df.loc[valid, "DIFF"]
         .rank(
@@ -309,7 +375,9 @@ def validate_output(df, expected_count):
         )
 
     if df["SYMBOL"].duplicated().any():
-        raise ValueError("Duplicate output symbols.")
+        raise ValueError(
+            "Duplicate symbols found in output."
+        )
 
     valid = df["DIFF_STATUS"].eq("VALID")
 
@@ -344,27 +412,130 @@ def validate_output(df, expected_count):
         .lt(0.000001)
         .all()
     ):
-        raise ValueError("DIFF formula validation failed.")
+        raise ValueError(
+            "DIFF formula validation failed."
+        )
 
     # Highest DIFF must have Rank 1.
-    if len(ranks := df.loc[valid, "DIFF"]) > 0:
+    if valid.any():
 
-        highest = ranks.max()
+        highest_diff = df.loc[valid, "DIFF"].max()
+
         top_rank = df.loc[valid, "RANK"].min()
 
-        if not df.loc[
-            valid & df["DIFF"].eq(highest),
+        highest_diff_ranks = df.loc[
+            valid & df["DIFF"].eq(highest_diff),
             "RANK",
-        ].eq(top_rank).all():
+        ]
 
-            raise ValueError("Ranking validation failed.")
+        if not highest_diff_ranks.eq(top_rank).all():
+            raise ValueError(
+                "Ranking validation failed."
+            )
 
         if top_rank != 1:
-            raise ValueError("Highest DIFF must have Rank 1.")
+            raise ValueError(
+                "Highest DIFF must have Rank 1."
+            )
 
 
 # ------------------------------------------------------------
-# SECTION 8: MAIN PROGRAM
+# SECTION 8: BUILD CLEAN EXPORT
+# ------------------------------------------------------------
+
+def build_clean_output(result):
+
+    output = result[
+        [
+            "SYMBOL",
+            "ROLLOVER_PCT",
+            "AVG_ROLL_6M",
+            "RANK",
+            "DIFF",
+        ]
+    ].copy()
+
+    output = output.rename(
+        columns={
+            "ROLLOVER_PCT": "ROLLOVER",
+            "AVG_ROLL_6M": "AVG. ROLL",
+        }
+    )
+
+    output = output.sort_values(
+        ["RANK", "SYMBOL"],
+        na_position="last",
+    ).reset_index(drop=True)
+
+    return output
+
+
+# ------------------------------------------------------------
+# SECTION 9: DISPLAY RESULTS
+# ------------------------------------------------------------
+
+def display_results(result, output, trade_date):
+
+    print("\nTRADE DATE:", trade_date.date())
+
+    print("\nTOTAL STOCKS:", len(output))
+
+    # Internal diagnostic information.
+    # Read from result, NOT from the clean output.
+    print("\nDIFF STATUS:")
+
+    print(
+        result["DIFF_STATUS"]
+        .value_counts()
+        .to_string()
+    )
+
+    print(
+        "\nRANKED STOCKS:",
+        result["RANK"].notna().sum(),
+    )
+
+    print("\nTOP 10 STOCKS BY DIFF:")
+
+    top_10 = result.loc[
+        result["RANK"].notna(),
+        [
+            "SYMBOL",
+            "ROLLOVER_PCT",
+            "AVG_ROLL_6M",
+            "DIFF",
+            "RANK",
+        ],
+    ].sort_values(
+        ["RANK", "SYMBOL"]
+    ).head(10)
+
+    print(
+        top_10.to_string(index=False)
+    )
+
+    print("\nSAMPLE STOCK CHECK:")
+
+    sample_symbols = [
+        "ASHOKLEY",
+        "BAJAJ-AUTO",
+        "BHARATFORG",
+        "IEX",
+        "INOXWIND",
+        "IREDA",
+    ]
+
+    sample = output.loc[
+        output["SYMBOL"].isin(sample_symbols)
+    ]
+
+    print(
+        sample.to_string(index=False)
+    )
+
+
+# ------------------------------------------------------------
+# SECTION 10: MAIN PROGRAM
 # ------------------------------------------------------------
 
 def main():
@@ -375,62 +546,83 @@ def main():
 
     try:
 
+        # Step 1:
         # Never overwrite an existing output.
         if OUTPUT_FILE.exists():
 
             raise FileExistsError(
-                f"Output already exists: {OUTPUT_FILE}"
+                f"Output already exists:\n{OUTPUT_FILE}\n\n"
+                "Check the existing CSV before running again. "
+                "This script does not overwrite files."
             )
 
-        # Step A: Load current rollover.
-        current, trade_date = (
-            load_current_rollover()
-        )
+        # Step 2:
+        # Load current rollover.
+        current, trade_date = load_current_rollover()
 
-        # Step B: Load six-month historical average.
+        print("\nCURRENT ROLLOVER LOADED:", len(current))
+
+        # Step 3:
+        # Load six-month average.
         average = load_average_rollover()
 
-        # Step C: Match the two datasets.
+        print("AVERAGE ROLLOVER LOADED:", len(average))
+
+        # Step 4:
+        # Match datasets.
         result = match_datasets(
             current,
             average,
         )
 
-        # Step D: Calculate DIFF.
+        print("MATCHED STOCKS:", len(result))
+
+        # Step 5:
+        # Calculate DIFF.
         result = calculate_diff(result)
 
-        # Step E: Calculate RANK.
+        # Step 6:
+        # Calculate RANK.
         result = calculate_rank(result)
 
-        # Step F: Validate.
+        # Step 7:
+        # Validate calculations.
         validate_output(
             result,
             len(current),
         )
 
-        # Sort by rank, then symbol.
-        result = result.sort_values(
-            ["RANK", "SYMBOL"],
-            na_position="last",
-        ).reset_index(drop=True)
+        print("\nCALCULATION VALIDATION: PASSED")
 
-        # Final report columns.
-        output_columns = [
-            "TRADE_DATE",
+        # Step 8:
+        # Build clean five-column export.
+        output = build_clean_output(result)
+
+        # Step 9:
+        # Confirm only requested columns exist.
+        expected_columns = [
             "SYMBOL",
-            "ROLLOVER_PCT",
-            "AVG_ROLL_6M",
-            "VALID_MONTH_COUNT",
-            "DIFF",
+            "ROLLOVER",
+            "AVG. ROLL",
             "RANK",
-            "ROLLOVER_STATUS",
-            "AVG_ROLL_STATUS",
-            "DIFF_STATUS",
+            "DIFF",
         ]
 
-        output = result[output_columns].copy()
+        actual_columns = output.columns.tolist()
 
-        # Save the output.
+        print("\nCHECKING FINAL COLUMNS")
+        print("EXPECTED:", expected_columns)
+        print("ACTUAL:  ", actual_columns)
+
+        if actual_columns != expected_columns:
+            raise ValueError(
+                f"Final output columns do not match.\n"
+                f"Expected: {expected_columns}\n"
+                f"Actual:   {actual_columns}"
+            )
+
+        # Step 10:
+        # Save output.
         FEATURES_DIR.mkdir(
             parents=True,
             exist_ok=True,
@@ -441,61 +633,17 @@ def main():
             index=False,
         )
 
-        # ----------------------------------------------------
-        # DISPLAY RESULTS
-        # ----------------------------------------------------
-
-        print("\nTRADE DATE:", trade_date.date())
-
-        print("\nTOTAL STOCKS:", len(output))
-
-        print("\nDIFF STATUS:")
-
-        print(
-            output["DIFF_STATUS"]
-            .value_counts()
-            .to_string()
-        )
-
-        print("\nRANKED STOCKS:", output["RANK"].notna().sum())
-
-        print("\nTOP 10 STOCKS BY DIFF:")
-
-        print(
-            output.loc[
-                output["RANK"].notna(),
-                [
-                    "SYMBOL",
-                    "ROLLOVER_PCT",
-                    "AVG_ROLL_6M",
-                    "DIFF",
-                    "RANK",
-                ],
-            ]
-            .head(10)
-            .to_string(index=False)
-        )
-
-        print("\nSAMPLE STOCK CHECK:")
-
-        sample_symbols = [
-            "ASHOKLEY",
-            "BAJAJ-AUTO",
-            "BHARATFORG",
-            "IEX",
-            "INOXWIND",
-            "IREDA",
-        ]
-
-        sample = output.loc[
-            output["SYMBOL"].isin(sample_symbols)
-        ]
-
-        print(
-            sample.to_string(index=False)
+        # Step 11:
+        # Display summary.
+        display_results(
+            result,
+            output,
+            trade_date,
         )
 
         print("\nOUTPUT SAVED:", OUTPUT_FILE)
+
+        print("OUTPUT COLUMNS:", ", ".join(output.columns))
 
         print("SOURCE FILES: NOT MODIFIED")
 
@@ -509,6 +657,10 @@ def main():
 
         return 1
 
+
+# ------------------------------------------------------------
+# SCRIPT ENTRY POINT
+# ------------------------------------------------------------
 
 if __name__ == "__main__":
     sys.exit(main())

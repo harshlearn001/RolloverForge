@@ -211,12 +211,12 @@ def load_average_rollover():
         AVG_ROLLOVER_FILE,
         [
             "SYMBOL",
-            "ROLLOVER_AUG_2026",
-            "STATUS_AUG_2026",
             "AVG_ROLL_6M",
             "AVG_ROLL_AVAILABLE",
             "VALID_MONTH_COUNT",
             "AVG_ROLL_STATUS",
+            "ROLLOVER_OCT_2026",
+            "STATUS_OCT_2026",
         ],
     )
 
@@ -227,13 +227,13 @@ def load_average_rollover():
             "AVG_ROLL_AVAILABLE",
             "VALID_MONTH_COUNT",
             "AVG_ROLL_STATUS",
-            "ROLLOVER_AUG_2026",
-            "STATUS_AUG_2026",
+            "ROLLOVER_OCT_2026",
+            "STATUS_OCT_2026",
         ]
     ].rename(
         columns={
             "VALID_MONTH_COUNT": "VALID_ROLL_MONTH_COUNT",
-            "STATUS_AUG_2026": "ROLLOVER_AUG_STATUS",
+            "STATUS_OCT_2026": "ROLLOVER_OCT_STATUS",
         }
     )
 
@@ -287,12 +287,12 @@ def load_average_cost():
         AVG_COST_FILE,
         [
             "SYMBOL",
-            "COST_AUG_2026",
-            "STATUS_AUG_2026",
             "AVG_COST_6M",
             "AVG_COST_AVAILABLE",
             "VALID_MONTH_COUNT",
             "AVG_COST_STATUS",
+            "COST_OCT_2026",
+            "STATUS_OCT_2026",
         ],
     )
 
@@ -303,14 +303,14 @@ def load_average_cost():
             "AVG_COST_AVAILABLE",
             "VALID_MONTH_COUNT",
             "AVG_COST_STATUS",
-            "COST_AUG_2026",
-            "STATUS_AUG_2026",
+            "COST_OCT_2026",
+            "STATUS_OCT_2026",
         ]
     ].rename(
         columns={
             "VALID_MONTH_COUNT": "VALID_COST_MONTH_COUNT",
-            "COST_AUG_2026": "ROLLOVER_COST_AUG_2026",
-            "STATUS_AUG_2026": "ROLLOVER_COST_AUG_STATUS",
+            "COST_OCT_2026": "ROLLOVER_COST_OCT_2026",
+            "STATUS_OCT_2026": "ROLLOVER_COST_OCT_STATUS",
         }
     )
 
@@ -326,31 +326,47 @@ def load_diff_rank():
     df = read_source(
         DIFF_RANK_FILE,
         [
-            "TRADE_DATE",
             "SYMBOL",
-            "ROLLOVER_PCT",
-            "AVG_ROLL_6M",
             "DIFF",
             "RANK",
-            "DIFF_STATUS",
         ],
     )
 
+    # Support both old and new Module 08 CSV formats.
+    if {
+        "ROLLOVER",
+        "AVG. ROLL",
+    }.issubset(df.columns):
+
+        rollover_column = "ROLLOVER"
+        average_column = "AVG. ROLL"
+
+    elif {
+        "ROLLOVER_PCT",
+        "AVG_ROLL_6M",
+    }.issubset(df.columns):
+
+        rollover_column = "ROLLOVER_PCT"
+        average_column = "AVG_ROLL_6M"
+
+    else:
+        raise ValueError(
+            "DIFF/RANK file has unrecognized columns.\n"
+            f"Available columns: {df.columns.tolist()}"
+        )
+
     df = df[
         [
-            "TRADE_DATE",
             "SYMBOL",
-            "ROLLOVER_PCT",
-            "AVG_ROLL_6M",
+            rollover_column,
+            average_column,
             "DIFF",
             "RANK",
-            "DIFF_STATUS",
         ]
     ].rename(
         columns={
-            "TRADE_DATE": "DIFF_TRADE_DATE",
-            "ROLLOVER_PCT": "DIFF_ROLLOVER_CHECK",
-            "AVG_ROLL_6M": "DIFF_AVERAGE_CHECK",
+            rollover_column: "DIFF_ROLLOVER_CHECK",
+            average_column: "DIFF_AVERAGE_CHECK",
         }
     )
 
@@ -402,7 +418,6 @@ def validate_consistency(df):
         "BASIS_TRADE_DATE",
         "ROLLOVER_TRADE_DATE",
         "COST_TRADE_DATE",
-        "DIFF_TRADE_DATE",
     ]
 
     expected_date = pd.to_datetime(
@@ -608,7 +623,12 @@ def validate_final_report(df):
         )
 
     # Check that valid ranks have valid DIFF values.
-    valid_diff = df["DIFF_STATUS"].eq("VALID")
+    valid_diff = df["DIFF"].notna()
+
+    if df.loc[~valid_diff, "RANK"].notna().any():
+        raise ValueError(
+        "Invalid DIFF records contain ranks."
+    )
 
     if df.loc[valid_diff, "RANK"].isna().any():
         raise ValueError(
@@ -695,7 +715,6 @@ def main():
                 "COST_TRADE_DATE",
                 "CURRENT_CLOSE",
                 "NEXT_CLOSE",
-                "DIFF_TRADE_DATE",
                 "DIFF_ROLLOVER_CHECK",
                 "DIFF_AVERAGE_CHECK",
             ]
@@ -714,21 +733,8 @@ def main():
             "AVG_COST_6M",
             "RANK",
             "DIFF",
-            "ROLLOVER_AUG_2026",
-            "ROLLOVER_COST_AUG_2026",
-
-            # Audit/status information
-            "VALID_ROLL_MONTH_COUNT",
-            "VALID_COST_MONTH_COUNT",
-            "MOM_STATUS",
-            "BASIS_STATUS",
-            "ROLLOVER_STATUS",
-            "AVG_ROLL_STATUS",
-            "ROLLOVER_COST_STATUS",
-            "AVG_COST_STATUS",
-            "DIFF_STATUS",
-            "ROLLOVER_AUG_STATUS",
-            "ROLLOVER_COST_AUG_STATUS",
+            "ROLLOVER_OCT_2026",
+            "ROLLOVER_COST_OCT_2026",
         ]
 
         output = result[report_columns].copy()
@@ -795,8 +801,8 @@ def main():
                     "AVG_ROLL_6M",
                     "ROLLOVER_COST_NOV_2026",
                     "AVG_COST_6M",
-                    "ROLLOVER_AUG_2026",
-                    "ROLLOVER_COST_AUG_2026",
+                    "ROLLOVER_OCT_2026",
+                    "ROLLOVER_COST_OCT_2026",
                     "RANK",
                     "DIFF",
                 ]
