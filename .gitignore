@@ -1,0 +1,33 @@
+﻿# Python environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Testing and cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Market data and generated output
+/data/
+/output/
+/logs/
+*.log
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# IDE and operating system
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Temporary diagnostics and local backups
+/clean/temp_check_indices_values.py
+/config/paths.py.backup_*
+/download_source_review.txt
+/rollover_source_review.txt

@@ -1,0 +1,7 @@
+PROJECT_NAME="RolloverForge"
+VERSION="1.0.0"
+TIMEOUT=60
+RETRIES=3
+RETRY_DELAY=3
+USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
+ALLOW_MASTER_UPDATE=False
