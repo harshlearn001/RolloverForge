@@ -1,0 +1,17 @@
+﻿ACTION,SYMBOL,REASON
+REMOVED_FROM_CURRENT_MASTER,BAJAJHLDNG,Not present in current 218-stock final rollover report.
+REMOVED_FROM_CURRENT_MASTER,ICICIPRULI,Historical ticker; current ticker is ICICILIFE effective 2026-10-23. Preserved in symbol_aliases.csv.
+ADDED,ANANDRATHI,Classified by principal business as wealth management and investment advisory.
+ADDED,ATHERENERG,Classified as an electric two-wheeler manufacturer.
+ADDED,COROMANDEL,Classified by principal business in fertilizers and crop protection/agrochemicals.
+ADDED,CUB,City Union Bank; private-sector banking.
+ADDED,DATAPATTNS,Classified by principal business as defence and aerospace electronics/systems.
+ADDED,ENRIN,Siemens Energy India Limited; classified with capital goods/electrical power equipment.
+ADDED,ICICILIFE,Current NSE symbol from 2026-10-23; previous symbol ICICIPRULI. See symbol_aliases.csv for historical continuity.
+ADDED,KARURVYSYA,Karur Vysya Bank; private-sector banking.
+ADDED,MAHABANK,Bank of Maharashtra; public-sector banking.
+ADDED,NAVINFLUOR,Classified by principal business as specialty fluorochemicals.
+ADDED,SAGILITY,Classified by principal business in technology-enabled healthcare operations/services.
+ADDED,SYRMA,Classified by principal business as electronics manufacturing services.
+ADDED,UJJIVANSFB,"Ujjivan Small Finance Bank; classified in banking, small finance banks."
+STATUS_UPDATED,HYUNDAI,Current FUTSTK universe confirms ticker is in scope; classification note updated.

@@ -1,4 +1,5 @@
-﻿# Python environments
+﻿
+# Python environments
 .venv/
 venv/
 __pycache__/
@@ -10,7 +11,16 @@ __pycache__/
 .ruff_cache/
 
 # Market data and generated output
-/data/
+/data/*
+!/data/reference/
+
+/data/reference/*
+!/data/reference/sector_master.csv
+!/data/reference/index_master.csv
+!/data/reference/sector_summary.csv
+!/data/reference/symbol_aliases.csv
+!/data/reference/sector_master_change_log.csv
+
 /output/
 /logs/
 *.log

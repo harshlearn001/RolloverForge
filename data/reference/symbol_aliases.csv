@@ -1,0 +1,2 @@
+﻿CURRENT_SYMBOL,HISTORICAL_SYMBOL,EFFECTIVE_DATE,COMPANY_NAME,ALIAS_TYPE,NOTE
+ICICILIFE,ICICIPRULI,2026-10-23,ICICI Life Insurance Limited,NSE_SYMBOL_CHANGE,Map the former ticker to the current ticker when joining historical futures snapshots before 2026-10-23.
