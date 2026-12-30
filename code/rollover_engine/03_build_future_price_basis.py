@@ -39,13 +39,14 @@ FEATURES_DIR = DATA_ROOT / "05_ROLLOVER_FEATURES"
 
 # Spot price and M_O_M output
 SPOT_FILE = (
-    FEATURES_DIR / "spot_M_o_M_20261123.csv"
+    FEATURES_DIR / "spot_M_o_M_20261229_CA_TEST.csv"
 )
 
 # Original NSE futures data
 FO_FILE = (
-    SELECTION / "FO_latest_month"
-    / "fo_futures_latest_20261123.csv"
+    DATA_ROOT / "03_CLEAN"
+    / "FO_latest_month"
+    / "fo_futures_latest_20261229.csv"
 )
 
 # New output version; previous output is preserved

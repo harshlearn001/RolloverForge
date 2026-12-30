@@ -48,22 +48,22 @@ DATA_ROOT = PROJECT_ROOT / "data" / "November_sheet_data"
 FEATURES_DIR = DATA_ROOT / "05_ROLLOVER_FEATURES"
 
 
-# Input 1: Current November rollover
+# Input 1: Current December rollover
 CURRENT_FILE = (
-    FEATURES_DIR / "rollover_percentage_20261123.csv"
+    FEATURES_DIR / "rollover_percentage_20261229.csv"
 )
 
-# Input 2: Historical six-month average rollover
+
+# Input 2: Six-month average rollover
 AVERAGE_FILE = (
-    FEATURES_DIR / "average_rollover_20261123.csv"
+    FEATURES_DIR / "average_rollover_20261229.csv"
 )
+
 
 # Output
 OUTPUT_FILE = (
-    FEATURES_DIR / "rollover_diff_rank_20261123.csv"
+    FEATURES_DIR / "rollover_diff_rank_20261229.csv"
 )
-
-
 # ------------------------------------------------------------
 # SECTION 2: LOAD CURRENT ROLLOVER DATA
 # ------------------------------------------------------------

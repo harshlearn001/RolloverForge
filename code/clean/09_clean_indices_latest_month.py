@@ -1,7 +1,8 @@
 
 from pathlib import Path
-import sys
 from datetime import datetime
+import re
+import sys
 
 import pandas as pd
 
@@ -18,21 +19,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from config.paths import EXTRACT, CLEAN
 
 
-SOURCE_FOLDER = (
-    EXTRACT
-    / "PR_latest_month_indices"
-    / "PR231126"
-)
-
-PRIMARY_FILE = SOURCE_FOLDER / "pd23112026.csv"
-VALIDATION_FILE = SOURCE_FOLDER / "pr23112026.csv"
-
+SOURCE_ROOT = EXTRACT / "PR_latest_month_indices"
 OUTPUT_FOLDER = CLEAN / "PR_latest_month_indices"
-
-OUTPUT_FILE = OUTPUT_FOLDER / "indices_20261123.csv"
-AUDIT_FILE = OUTPUT_FOLDER / "indices_20261123_audit.txt"
-
-TRADE_DATE = datetime.strptime("23112026", "%d%m%Y").date()
 
 
 # ============================================================
@@ -97,12 +85,148 @@ OHLC_COLUMNS = [
 
 
 # ============================================================
+# SOURCE DISCOVERY
+# ============================================================
+
+def discover_latest_source_pair():
+    """
+    Discover the latest matching PD and PR files.
+
+    Expected filename patterns:
+        pdDDMMYYYY.csv
+        prDDMMYYYY.csv
+
+    Both files must be in the same directory.
+
+    The latest date is selected from all discovered
+    PD/PR candidates. If the latest date has an incomplete
+    or ambiguous pair, the script stops.
+    """
+
+    if not SOURCE_ROOT.exists():
+        raise FileNotFoundError(
+            f"Source folder does not exist: {SOURCE_ROOT}"
+        )
+
+    pattern = re.compile(
+        r"^(pd|pr)(\d{2})(\d{2})(\d{4})\.csv$",
+        re.IGNORECASE,
+    )
+
+    candidates = {}
+
+    for path in SOURCE_ROOT.rglob("*"):
+
+        if not path.is_file():
+            continue
+
+        match = pattern.match(path.name)
+
+        if not match:
+            continue
+
+        file_type = match.group(1).lower()
+        day = match.group(2)
+        month = match.group(3)
+        year = match.group(4)
+
+        date_text = f"{day}{month}{year}"
+
+        try:
+            trade_date = datetime.strptime(
+                date_text,
+                "%d%m%Y",
+            ).date()
+
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid trading date in filename: {path}"
+            ) from exc
+
+        key = (path.parent.resolve(), trade_date)
+
+        if key not in candidates:
+            candidates[key] = {
+                "pd": [],
+                "pr": [],
+            }
+
+        candidates[key][file_type].append(path)
+
+    if not candidates:
+        raise FileNotFoundError(
+            "No matching PD/PR source files discovered."
+        )
+
+    # Latest date across all discovered PD/PR candidates.
+    latest_date = max(
+        date for _, date in candidates.keys()
+    )
+
+    latest_candidates = {
+        key: value
+        for key, value in candidates.items()
+        if key[1] == latest_date
+    }
+
+    # A single unambiguous pair must exist.
+    if len(latest_candidates) != 1:
+        raise RuntimeError(
+            "Ambiguous latest trading-date source folders. "
+            f"Date: {latest_date}. "
+            f"Folders found: {len(latest_candidates)}"
+        )
+
+    (source_folder, selected_date), files = next(
+        iter(latest_candidates.items())
+    )
+
+    pd_files = files["pd"]
+    pr_files = files["pr"]
+
+    if len(pd_files) != 1 or len(pr_files) != 1:
+        raise RuntimeError(
+            "Latest trading date does not have exactly "
+            "one PD file and one PR file.\n"
+            f"Date: {selected_date}\n"
+            f"Folder: {source_folder}\n"
+            f"PD files: {[p.name for p in pd_files]}\n"
+            f"PR files: {[p.name for p in pr_files]}"
+        )
+
+    primary_file = pd_files[0]
+    validation_file = pr_files[0]
+
+    # Confirm the expected folder date, when using PRDDMMYY.
+    expected_folder = (
+        "PR" + selected_date.strftime("%d%m%y")
+    )
+
+    if source_folder.name.upper() != expected_folder:
+        raise RuntimeError(
+            "Source folder date does not match filename date.\n"
+            f"Expected folder: {expected_folder}\n"
+            f"Actual folder: {source_folder.name}"
+        )
+
+    return (
+        source_folder,
+        primary_file,
+        validation_file,
+        selected_date,
+    )
+
+
+# ============================================================
 # HELPERS
 # ============================================================
 
 def load_source(path: Path) -> pd.DataFrame:
+
     if not path.exists():
-        raise FileNotFoundError(f"Source file not found: {path}")
+        raise FileNotFoundError(
+            f"Source file not found: {path}"
+        )
 
     return pd.read_csv(
         path,
@@ -111,8 +235,16 @@ def load_source(path: Path) -> pd.DataFrame:
     )
 
 
-def check_columns(df: pd.DataFrame, expected: list, filename: str):
-    missing = [col for col in expected if col not in df.columns]
+def check_columns(
+    df: pd.DataFrame,
+    expected: list,
+    filename: str,
+):
+
+    missing = [
+        col for col in expected
+        if col not in df.columns
+    ]
 
     if missing:
         raise ValueError(
@@ -120,10 +252,21 @@ def check_columns(df: pd.DataFrame, expected: list, filename: str):
         )
 
 
-def write_audit(lines: list):
-    OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+def write_audit(
+    lines: list,
+    audit_file: Path,
+):
 
-    with AUDIT_FILE.open("w", encoding="utf-8") as file:
+    OUTPUT_FOLDER.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    with audit_file.open(
+        "w",
+        encoding="utf-8",
+    ) as file:
+
         file.write("\n".join(lines))
         file.write("\n")
 
@@ -138,56 +281,89 @@ def main():
     print(" ROLLOVERFORGE | INDICES LATEST MONTH CLEANER")
     print("=" * 65)
 
-    print(f"Primary source   : {PRIMARY_FILE}")
-    print(f"Validation source: {VALIDATION_FILE}")
-    print(f"Trade date       : {TRADE_DATE}")
-
     # --------------------------------------------------------
-    # 1. LOAD BOTH SOURCE FILES
+    # 1. DISCOVER LATEST SOURCE PAIR
     # --------------------------------------------------------
 
-    pd_source = load_source(PRIMARY_FILE)
-    pr_source = load_source(VALIDATION_FILE)
+    (
+        source_folder,
+        primary_file,
+        validation_file,
+        trade_date,
+    ) = discover_latest_source_pair()
+
+    date_compact = trade_date.strftime("%Y%m%d")
+
+    output_file = (
+        OUTPUT_FOLDER
+        / f"indices_{date_compact}.csv"
+    )
+
+    audit_file = (
+        OUTPUT_FOLDER
+        / f"indices_{date_compact}_audit.txt"
+    )
+
+    print(f"\nSource folder   : {source_folder}")
+    print(f"Primary source  : {primary_file}")
+    print(f"Validation file : {validation_file}")
+    print(f"Trade date      : {trade_date}")
+
+    # --------------------------------------------------------
+    # 2. LOAD BOTH SOURCE FILES
+    # --------------------------------------------------------
+
+    pd_source = load_source(primary_file)
+    pr_source = load_source(validation_file)
 
     check_columns(
         pd_source,
         EXPECTED_COLUMNS,
-        PRIMARY_FILE.name,
+        primary_file.name,
     )
 
     check_columns(
         pr_source,
         COMMON_COLUMNS,
-        VALIDATION_FILE.name,
+        validation_file.name,
     )
 
     print(f"\nPD source rows: {len(pd_source):,}")
     print(f"PR source rows: {len(pr_source):,}")
 
     # --------------------------------------------------------
-    # 2. IDENTIFY INDEX RECORDS
+    # 3. IDENTIFY INDEX RECORDS
     # --------------------------------------------------------
 
     index_mask = (
         pd_source["MKT"].str.strip().eq("Y")
     )
 
-    indices = pd_source.loc[index_mask].copy()
+    indices = pd_source.loc[
+        index_mask
+    ].copy()
 
-    print(f"Index records selected: {len(indices):,}")
+    print(
+        f"Index records selected: {len(indices):,}"
+    )
 
     if indices.empty:
-        raise ValueError("No index records found using MKT = Y.")
+        raise ValueError(
+            "No index records found using MKT = Y."
+        )
 
     # --------------------------------------------------------
-    # 3. VALIDATE INDEX NAMES
+    # 4. VALIDATE INDEX NAMES
     # --------------------------------------------------------
 
-    blank_names = indices["SECURITY"].str.strip().eq("")
+    blank_names = (
+        indices["SECURITY"].str.strip().eq("")
+    )
 
     if blank_names.any():
         raise ValueError(
-            f"Blank SECURITY names found: {int(blank_names.sum())}"
+            "Blank SECURITY names found: "
+            f"{int(blank_names.sum())}"
         )
 
     duplicate_names = indices[
@@ -196,26 +372,30 @@ def main():
 
     if duplicate_names:
         raise ValueError(
-            f"Duplicate index names found: {duplicate_names}"
+            "Duplicate index names found: "
+            f"{duplicate_names}"
         )
 
     # --------------------------------------------------------
-    # 4. VALIDATE REQUIRED OHLC VALUES
+    # 5. VALIDATE REQUIRED OHLC VALUES
     # --------------------------------------------------------
 
     blank_ohlc = indices[OHLC_COLUMNS].apply(
         lambda col: col.str.strip().eq("")
     )
 
-    blank_ohlc_count = int(blank_ohlc.any(axis=1).sum())
+    blank_ohlc_count = int(
+        blank_ohlc.any(axis=1).sum()
+    )
 
     if blank_ohlc_count:
         raise ValueError(
-            f"Blank OHLC records found: {blank_ohlc_count}"
+            "Blank OHLC records found: "
+            f"{blank_ohlc_count}"
         )
 
     # --------------------------------------------------------
-    # 5. CONVERT NUMERIC FIELDS
+    # 6. CONVERT NUMERIC FIELDS
     # --------------------------------------------------------
 
     conversion_errors = {}
@@ -235,32 +415,35 @@ def main():
         )
 
         if invalid_mask.any():
-            conversion_errors[column] = int(invalid_mask.sum())
+            conversion_errors[column] = int(
+                invalid_mask.sum()
+            )
 
         indices[column] = converted
 
     if conversion_errors:
         raise ValueError(
-            f"Numeric conversion errors: {conversion_errors}"
+            "Numeric conversion errors: "
+            f"{conversion_errors}"
         )
 
     # --------------------------------------------------------
-    # 6. INDEPENDENT VALIDATION AGAINST PR FILE
+    # 7. INDEPENDENT VALIDATION AGAINST PR FILE
     # --------------------------------------------------------
 
     pr_indices = pr_source.loc[
         pr_source["MKT"].str.strip().eq("Y")
     ].copy()
 
-    pd_compare = indices[COMMON_COLUMNS].copy()
-
-    # Compare original text representations, before numeric conversion.
+    # Compare original text representations before conversion.
     pd_compare = pd_source.loc[
         pd_source["MKT"].str.strip().eq("Y"),
         COMMON_COLUMNS,
     ].copy()
 
-    pr_compare = pr_indices[COMMON_COLUMNS].copy()
+    pr_compare = pr_indices[
+        COMMON_COLUMNS
+    ].copy()
 
     pd_compare = (
         pd_compare
@@ -274,7 +457,9 @@ def main():
         .reset_index(drop=True)
     )
 
-    validation_passed = pd_compare.equals(pr_compare)
+    validation_passed = pd_compare.equals(
+        pr_compare
+    )
 
     if not validation_passed:
         raise ValueError(
@@ -283,17 +468,17 @@ def main():
         )
 
     # --------------------------------------------------------
-    # 7. ADD TRADE DATE
+    # 8. ADD TRADE DATE
     # --------------------------------------------------------
 
     indices.insert(
         0,
         "TRADE_DATE",
-        TRADE_DATE.strftime("%Y-%m-%d"),
+        trade_date.strftime("%Y-%m-%d"),
     )
 
     # --------------------------------------------------------
-    # 8. OHLC ANOMALY CHECK
+    # 9. OHLC ANOMALY CHECK
     # --------------------------------------------------------
 
     o = indices["OPEN_PRICE"]
@@ -319,7 +504,7 @@ def main():
     ]
 
     # --------------------------------------------------------
-    # 9. SOURCE SECTION LABELS
+    # 10. SOURCE SECTION LABELS
     # --------------------------------------------------------
 
     section_mask = (
@@ -334,27 +519,31 @@ def main():
     ].tolist()
 
     # --------------------------------------------------------
-    # 10. SAVE CLEAN OUTPUT
+    # 11. SAVE CLEAN OUTPUT
     # --------------------------------------------------------
 
-    OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+    OUTPUT_FOLDER.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     indices.to_csv(
-        OUTPUT_FILE,
+        output_file,
         index=False,
         encoding="utf-8-sig",
     )
 
     # --------------------------------------------------------
-    # 11. AUDIT REPORT
+    # 12. AUDIT REPORT
     # --------------------------------------------------------
 
     audit_lines = [
         "ROLLOVERFORGE - INDICES CLEANING AUDIT",
         "=" * 55,
-        f"Trade date                 : {TRADE_DATE}",
-        f"Primary source             : {PRIMARY_FILE.name}",
-        f"Validation source          : {VALIDATION_FILE.name}",
+        f"Trade date                 : {trade_date}",
+        f"Source folder              : {source_folder.name}",
+        f"Primary source             : {primary_file.name}",
+        f"Validation source          : {validation_file.name}",
         "",
         f"PD source rows             : {len(pd_source)}",
         f"PR source rows             : {len(pr_source)}",
@@ -370,7 +559,9 @@ def main():
     ]
 
     if anomalies.empty:
-        audit_lines.append("No OHLC anomalies detected.")
+        audit_lines.append(
+            "No OHLC anomalies detected."
+        )
     else:
         audit_lines.append(
             anomalies.to_string(index=False)
@@ -389,29 +580,34 @@ def main():
 
     audit_lines.extend([
         "",
-        f"Clean output: {OUTPUT_FILE}",
+        f"Clean output: {output_file}",
         "Source files were not modified.",
     ])
 
-    write_audit(audit_lines)
+    write_audit(
+        audit_lines,
+        audit_file,
+    )
 
     # --------------------------------------------------------
-    # 12. FINAL SUMMARY
+    # 13. FINAL SUMMARY
     # --------------------------------------------------------
 
     print("\n" + "=" * 65)
     print(" CLEANING COMPLETED")
     print("=" * 65)
 
+    print(f"Trade date       : {trade_date}")
     print(f"Clean index rows : {len(indices):,}")
-    print(f"PD vs PR check   : PASS")
+    print("PD vs PR check   : PASS")
     print(f"OHLC anomalies   : {len(anomalies):,}")
     print(f"Section labels   : {len(section_labels):,}")
 
-    print(f"\nOutput CSV : {OUTPUT_FILE}")
-    print(f"Audit file : {AUDIT_FILE}")
+    print(f"\nOutput CSV : {output_file}")
+    print(f"Audit file : {audit_file}")
 
     print("\nSource files remain unchanged.")
+    print("\nINDICES CLEANING COMPLETED SUCCESSFULLY")
 
 
 if __name__ == "__main__":

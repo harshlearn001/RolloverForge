@@ -21,22 +21,93 @@ from config.paths import CLEAN
 
 
 # =========================================================
-# SETTINGS
+# SETTINGS — DYNAMIC PREVIOUS MONTH
 # =========================================================
 
 CATEGORY = "CM_previous_month_stock"
 
 FOLDER = CLEAN / CATEGORY
 
-INPUT_FILE = FOLDER / "cm_equity_previous_20261027.csv"
 
-AUDIT_FILE = (
-    FOLDER / "cm_equity_previous_20261027_quality_audit.txt"
-)
+# =========================================================
+# AUTOMATIC PREVIOUS MONTH FILE DISCOVERY
+# =========================================================
 
-VIOLATION_FILE = (
-    FOLDER / "cm_equity_previous_20261027_price_violations.csv"
-)
+def find_latest_clean_file():
+
+    if not FOLDER.exists():
+        raise FileNotFoundError(
+            f"CM previous month folder not found: {FOLDER}"
+        )
+
+    candidates = []
+
+    for path in FOLDER.glob(
+        "cm_equity_previous_????????.csv"
+    ):
+
+        if not path.is_file():
+            continue
+
+        match = re.search(
+            r"_(\d{8})\.csv$",
+            path.name,
+            re.IGNORECASE
+        )
+
+        if not match:
+            continue
+
+        try:
+
+            trade_date = datetime.strptime(
+                match.group(1),
+                "%Y%m%d"
+            )
+
+        except ValueError:
+            continue
+
+        candidates.append({
+            "date": trade_date,
+            "path": path
+        })
+
+    if not candidates:
+        raise FileNotFoundError(
+            f"No valid previous-month cleaned CM files "
+            f"found in: {FOLDER}"
+        )
+
+    # Identify latest available date
+    latest_date = max(
+        item["date"] for item in candidates
+    )
+
+    latest_files = [
+        item for item in candidates
+        if item["date"] == latest_date
+    ]
+
+    # Never select arbitrarily
+    if len(latest_files) != 1:
+        raise RuntimeError(
+            f"Multiple cleaned CM files found for "
+            f"{latest_date:%Y-%m-%d}:\n"
+            + "\n".join(
+                str(item["path"])
+                for item in latest_files
+            )
+        )
+
+    selected_file = latest_files[0]["path"]
+
+    print("\nLATEST PREVIOUS MONTH CLEANED CM FILE")
+    print("-" * 65)
+    print(f"Trading date : {latest_date:%Y-%m-%d}")
+    print(f"Input file   : {selected_file}")
+
+    return selected_file
 
 
 # =========================================================
@@ -58,18 +129,17 @@ def get_trade_date(file_path):
         )
 
     try:
+
         return datetime.strptime(
             match.group(1),
             "%Y%m%d"
         ).strftime("%Y-%m-%d")
 
     except ValueError as exc:
+
         raise ValueError(
             f"Invalid date in filename: {file_path.name}"
         ) from exc
-
-
-TRADE_DATE = get_trade_date(INPUT_FILE)
 
 
 # =========================================================
@@ -87,6 +157,11 @@ EXPECTED_COLUMNS = [
     "TtlNbOfTxsExctd", "SsnId", "NewBrdLotQty",
     "Rmks", "Rsvd1", "Rsvd2", "Rsvd3", "Rsvd4"
 ]
+
+
+# =========================================================
+# COLUMN DEFINITIONS
+# =========================================================
 
 DATE_COLUMNS = [
     "TradDt",
@@ -116,7 +191,9 @@ INTEGER_COLUMNS = [
     "NewBrdLotQty",
 ]
 
-FLOAT_COLUMNS = ["TtlTrfVal"]
+FLOAT_COLUMNS = [
+    "TtlTrfVal"
+]
 
 IDENTIFIER_COLUMNS = [
     "FinInstrmId",
@@ -147,11 +224,35 @@ def main():
     print(" ROLLOVERFORGE | CM PREVIOUS DATA QUALITY AUDIT")
     print("=" * 65)
 
-    if not INPUT_FILE.is_file():
-        raise FileNotFoundError(INPUT_FILE)
+    # -----------------------------------------------------
+    # 1. AUTOMATIC INPUT DISCOVERY
+    # -----------------------------------------------------
+
+    input_file = find_latest_clean_file()
+
+    trade_date = get_trade_date(input_file)
+
+    date_compact = trade_date.replace("-", "")
+
+    # Dynamic output paths
+    audit_file = (
+        FOLDER /
+        f"cm_equity_previous_{date_compact}_quality_audit.txt"
+    )
+
+    violation_file = (
+        FOLDER /
+        f"cm_equity_previous_{date_compact}_price_violations.csv"
+    )
+
+    print(f"\nDetected trading date: {trade_date}")
+
+    # -----------------------------------------------------
+    # 2. READ CLEANED DATA
+    # -----------------------------------------------------
 
     df = pd.read_csv(
-        INPUT_FILE,
+        input_file,
         dtype=str,
         keep_default_na=False,
         encoding="utf-8-sig",
@@ -161,8 +262,8 @@ def main():
     lines = [
         "ROLLOVERFORGE - CM PREVIOUS DATA QUALITY AUDIT",
         "=" * 65,
-        f"File: {INPUT_FILE}",
-        f"Automatically detected date: {TRADE_DATE}",
+        f"File: {input_file}",
+        f"Automatically detected date: {trade_date}",
         f"Rows: {len(df):,}",
         f"Columns: {len(df.columns)}",
         ""
@@ -185,7 +286,7 @@ def main():
             failures += 1
 
     # -----------------------------------------------------
-    # 1. SCHEMA
+    # 3. SCHEMA
     # -----------------------------------------------------
 
     schema_ok = df.columns.tolist() == EXPECTED_COLUMNS
@@ -201,17 +302,17 @@ def main():
         lines.append("\nActual columns:")
         lines.extend(df.columns.tolist())
 
-        AUDIT_FILE.write_text(
+        audit_file.write_text(
             "\n".join(lines),
             encoding="utf-8"
         )
 
         raise RuntimeError(
-            f"Schema mismatch. See {AUDIT_FILE}"
+            f"Schema mismatch. See {audit_file}"
         )
 
     # -----------------------------------------------------
-    # 2. EMPTY ROWS AND WHITESPACE
+    # 4. EMPTY ROWS AND WHITESPACE
     # -----------------------------------------------------
 
     empty_rows = int(
@@ -236,7 +337,7 @@ def main():
     )
 
     # -----------------------------------------------------
-    # 3. DATE VALIDATION
+    # 5. DATE VALIDATION
     # -----------------------------------------------------
 
     trade_dates = pd.to_datetime(
@@ -245,7 +346,9 @@ def main():
         errors="coerce"
     )
 
-    invalid_trade_dates = int(trade_dates.isna().sum())
+    invalid_trade_dates = int(
+        trade_dates.isna().sum()
+    )
 
     unique_trade_dates = sorted(
         trade_dates.dropna()
@@ -256,7 +359,7 @@ def main():
     check(
         "Trading date format and value",
         invalid_trade_dates == 0
-        and unique_trade_dates == [TRADE_DATE],
+        and unique_trade_dates == [trade_date],
         f"Dates: {unique_trade_dates}; "
         f"invalid: {invalid_trade_dates}"
     )
@@ -280,7 +383,7 @@ def main():
         )
 
     # -----------------------------------------------------
-    # 4. IDENTIFIER VALIDATION
+    # 6. IDENTIFIER VALIDATION
     # -----------------------------------------------------
 
     for col in IDENTIFIER_COLUMNS:
@@ -289,12 +392,14 @@ def main():
 
         check(
             f"{col} preserved as text",
-            values.map(lambda x: isinstance(x, str)).all(),
+            values.map(
+                lambda x: isinstance(x, str)
+            ).all(),
             f"Nonblank values: {int(values.ne('').sum()):,}"
         )
 
     # -----------------------------------------------------
-    # 5. NUMERIC VALIDATION
+    # 7. NUMERIC VALIDATION
     # -----------------------------------------------------
 
     numeric_results = {}
@@ -331,7 +436,7 @@ def main():
         )
 
     # -----------------------------------------------------
-    # 6. INTEGER COMPATIBILITY
+    # 8. INTEGER COMPATIBILITY
     # -----------------------------------------------------
 
     for col in INTEGER_COLUMNS[1:]:
@@ -353,7 +458,9 @@ def main():
         errors="coerce"
     )
 
-    fin_id_invalid = int(fin_id.isna().sum())
+    fin_id_invalid = int(
+        fin_id.isna().sum()
+    )
 
     fin_id_fractional = int(
         ((fin_id.dropna() % 1) != 0).sum()
@@ -367,7 +474,7 @@ def main():
     )
 
     # -----------------------------------------------------
-    # 7. OHLC PRICE CONSISTENCY
+    # 9. OHLC PRICE CONSISTENCY
     # -----------------------------------------------------
 
     open_price = numeric_results["OpnPric"]
@@ -415,13 +522,13 @@ def main():
     if not violation_df.empty:
 
         violation_df.to_csv(
-            VIOLATION_FILE,
+            violation_file,
             index=False,
             encoding="utf-8-sig"
         )
 
     # -----------------------------------------------------
-    # 8. NEGATIVE / ZERO PRICE CHECK
+    # 10. NEGATIVE / ZERO PRICE CHECK
     # -----------------------------------------------------
 
     for col in [
@@ -443,7 +550,7 @@ def main():
         )
 
     # -----------------------------------------------------
-    # 9. DUPLICATE CHECK
+    # 11. DUPLICATE CHECK
     # -----------------------------------------------------
 
     duplicate_key = [
@@ -467,7 +574,7 @@ def main():
     )
 
     # -----------------------------------------------------
-    # 10. SUMMARY
+    # 12. SUMMARY
     # -----------------------------------------------------
 
     lines.extend([
@@ -475,6 +582,8 @@ def main():
         "=" * 65,
         "SUMMARY",
         "=" * 65,
+        f"Trading date: {trade_date}",
+        f"Input file: {input_file}",
         f"Total checks failed: {failures}",
         f"Rows audited: {len(df):,}",
         f"Columns audited: {len(df.columns)}",
@@ -489,7 +598,11 @@ def main():
         "No numeric precision was rounded.",
     ])
 
-    AUDIT_FILE.write_text(
+    # -----------------------------------------------------
+    # 13. SAVE AUDIT REPORT
+    # -----------------------------------------------------
+
+    audit_file.write_text(
         "\n".join(lines),
         encoding="utf-8"
     )
@@ -497,20 +610,32 @@ def main():
     print("\n".join(lines))
 
     print("\nAudit report:")
-    print(AUDIT_FILE)
+    print(audit_file)
 
     if not violation_df.empty:
+
         print("\nPrice violation file:")
-        print(VIOLATION_FILE)
+        print(violation_file)
+
+    # -----------------------------------------------------
+    # 14. FINAL RESULT
+    # -----------------------------------------------------
 
     if failures:
+
         raise RuntimeError(
             f"Quality audit found {failures} failed checks. "
             "Do not proceed to the next folder yet."
         )
 
-    print("\nQUALITY AUDIT PASSED.")
+    print("\n" + "=" * 65)
+    print(" QUALITY AUDIT PASSED")
+    print("=" * 65)
 
+
+# =========================================================
+# EXECUTION
+# =========================================================
 
 if __name__ == "__main__":
     main()

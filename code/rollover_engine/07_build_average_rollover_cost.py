@@ -35,37 +35,38 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 DATA_ROOT = PROJECT_ROOT / "data" / "November_sheet_data"
 
-SELECTION = DATA_ROOT / "04_SELECTION"
+CLEAN_DIR = DATA_ROOT / "03_CLEAN"
 
 FEATURES_DIR = DATA_ROOT / "05_ROLLOVER_FEATURES"
 
 
 # Current stock universe and cost validation
 CURRENT_COST_FILE = (
-    FEATURES_DIR / "rollover_cost_20261123.csv"
+    FEATURES_DIR / "rollover_cost_20261229.csv"
 )
 
 
 # Historical futures directory
-HISTORY_DIR = SELECTION / "FO_last_six_month"
+HISTORY_DIR = (
+    CLEAN_DIR / "FO_last_six_month" / "FUTURES"
+)
 
 
 # Six historical snapshots, oldest to newest
 HISTORY_FILES = [
-    "fo_futures_20260526.csv",
     "fo_futures_20260630.csv",
     "fo_futures_20260728.csv",
     "fo_futures_20260825.csv",
     "fo_futures_20260929.csv",
     "fo_futures_20261027.csv",
+    "fo_futures_20261123.csv",
 ]
 
 
 # New output
 OUTPUT_FILE = (
-    FEATURES_DIR / "average_rollover_cost_20261123.csv"
+    FEATURES_DIR / "average_rollover_cost_20261229.csv"
 )
-
 
 # ------------------------------------------------------------
 # SECTION 2: HELPER FUNCTIONS

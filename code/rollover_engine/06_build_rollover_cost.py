@@ -35,7 +35,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 DATA_ROOT = PROJECT_ROOT / "data" / "November_sheet_data"
 
-SELECTION = DATA_ROOT / "04_SELECTION"
+CLEAN_DIR = DATA_ROOT / "03_CLEAN"
 
 FEATURES_DIR = DATA_ROOT / "05_ROLLOVER_FEATURES"
 
@@ -46,18 +46,17 @@ BASIS_FILE = (
 )
 
 
-# Original NSE futures data
+# Validated current NSE futures data
 FO_FILE = (
-    SELECTION / "FO_latest_month"
-    / "fo_futures_latest_20261123.csv"
+    CLEAN_DIR / "FO_latest_month"
+    / "fo_futures_latest_20261229.csv"
 )
 
 
 # New output
 OUTPUT_FILE = (
-    FEATURES_DIR / "rollover_cost_20261123.csv"
+    FEATURES_DIR / "rollover_cost_20261229.csv"
 )
-
 
 # ------------------------------------------------------------
 # SECTION 2: HELPER FUNCTIONS

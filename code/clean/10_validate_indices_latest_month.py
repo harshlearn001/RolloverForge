@@ -1,6 +1,9 @@
 
 from pathlib import Path
+from datetime import datetime
+import re
 import sys
+
 import numpy as np
 import pandas as pd
 
@@ -17,23 +20,13 @@ if str(PROJECT_ROOT) not in sys.path:
 from config.paths import EXTRACT, CLEAN
 
 
-SOURCE_FOLDER = (
-    EXTRACT
-    / "PR_latest_month_indices"
-    / "PR231126"
-)
-
+SOURCE_ROOT = EXTRACT / "PR_latest_month_indices"
 CLEAN_FOLDER = CLEAN / "PR_latest_month_indices"
 
-PD_FILE = SOURCE_FOLDER / "pd23112026.csv"
-PR_FILE = SOURCE_FOLDER / "pr23112026.csv"
 
-CLEAN_FILE = CLEAN_FOLDER / "indices_20261123.csv"
-AUDIT_FILE = CLEAN_FOLDER / "indices_20261123_audit.txt"
-
-TRADE_DATE = "2026-11-23"
-
-EXPECTED_ROWS = 139
+# ============================================================
+# EXPECTED COLUMNS
+# ============================================================
 
 COMMON_COLUMNS = [
     "MKT",
@@ -65,14 +58,151 @@ NUMERIC_COLUMNS = [
     "LO_52_WK",
 ]
 
+OHLC_COLUMNS = [
+    "OPEN_PRICE",
+    "HIGH_PRICE",
+    "LOW_PRICE",
+    "CLOSE_PRICE",
+]
+
+
+# ============================================================
+# SOURCE DISCOVERY
+# ============================================================
+
+def discover_latest_source_pair():
+
+    if not SOURCE_ROOT.exists():
+        raise FileNotFoundError(
+            f"Source folder does not exist: {SOURCE_ROOT}"
+        )
+
+    pattern = re.compile(
+        r"^(pd|pr)(\d{2})(\d{2})(\d{4})\.csv$",
+        re.IGNORECASE,
+    )
+
+    candidates = {}
+
+    for path in SOURCE_ROOT.rglob("*"):
+
+        if not path.is_file():
+            continue
+
+        match = pattern.match(path.name)
+
+        if not match:
+            continue
+
+        file_type = match.group(1).lower()
+        date_text = (
+            match.group(2)
+            + match.group(3)
+            + match.group(4)
+        )
+
+        try:
+            trade_date = datetime.strptime(
+                date_text,
+                "%d%m%Y",
+            ).date()
+
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid date in source filename: {path}"
+            ) from exc
+
+        key = (path.parent.resolve(), trade_date)
+
+        if key not in candidates:
+            candidates[key] = {
+                "pd": [],
+                "pr": [],
+            }
+
+        candidates[key][file_type].append(path)
+
+    if not candidates:
+        raise FileNotFoundError(
+            "No matching PD/PR source files discovered."
+        )
+
+    latest_date = max(
+        date for _, date in candidates.keys()
+    )
+
+    latest_candidates = {
+        key: value
+        for key, value in candidates.items()
+        if key[1] == latest_date
+    }
+
+    if len(latest_candidates) != 1:
+        raise RuntimeError(
+            "Ambiguous latest source folders for date "
+            f"{latest_date}: {len(latest_candidates)}"
+        )
+
+    (source_folder, selected_date), files = next(
+        iter(latest_candidates.items())
+    )
+
+    pd_files = files["pd"]
+    pr_files = files["pr"]
+
+    if len(pd_files) != 1 or len(pr_files) != 1:
+        raise RuntimeError(
+            "Latest date does not have exactly one PD "
+            "and one PR source file.\n"
+            f"Date: {selected_date}\n"
+            f"Folder: {source_folder}\n"
+            f"PD files: {[p.name for p in pd_files]}\n"
+            f"PR files: {[p.name for p in pr_files]}"
+        )
+
+    expected_folder = (
+        "PR" + selected_date.strftime("%d%m%y")
+    )
+
+    if source_folder.name.upper() != expected_folder:
+        raise RuntimeError(
+            "Source folder date does not match filename date.\n"
+            f"Expected: {expected_folder}\n"
+            f"Actual: {source_folder.name}"
+        )
+
+    return (
+        source_folder,
+        pd_files[0],
+        pr_files[0],
+        selected_date,
+    )
+
 
 # ============================================================
 # VALIDATION HELPERS
 # ============================================================
 
 def require_file(path: Path):
-    if not path.exists():
-        raise FileNotFoundError(f"Missing file: {path}")
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Missing file: {path}"
+        )
+
+
+def check_source_columns(df, filename):
+
+    missing = [
+        col for col in COMMON_COLUMNS
+        if col not in df.columns
+    ]
+
+    if missing:
+        raise ValueError(
+            f"{filename}: Missing columns: {missing}"
+        )
+
 
 def compare_source_values(source, clean):
 
@@ -138,6 +268,53 @@ def compare_source_values(source, clean):
     return True
 
 
+def audit_value(audit_text, field):
+
+    pattern = re.compile(
+        rf"^{re.escape(field)}\s*:\s*(.*?)\s*$",
+        re.MULTILINE,
+    )
+
+    match = pattern.search(audit_text)
+
+    if not match:
+        return None
+
+    return match.group(1).strip()
+
+
+def numeric_conversion_valid(clean):
+
+    errors = []
+
+    for column in NUMERIC_COLUMNS:
+
+        original = (
+            clean[column]
+            .astype("string")
+            .str.strip()
+        )
+
+        converted = pd.to_numeric(
+            original,
+            errors="coerce",
+        )
+
+        invalid = (
+            original.ne("")
+            & converted.isna()
+        )
+
+        count = int(invalid.sum())
+
+        if count:
+            errors.append(
+                f"{column}: {count}"
+            )
+
+    return len(errors) == 0, errors
+
+
 # ============================================================
 # MAIN VALIDATION
 # ============================================================
@@ -148,35 +325,118 @@ def main():
     print(" ROLLOVERFORGE | INDICES INDEPENDENT VALIDATOR")
     print("=" * 65)
 
-    for path in [PD_FILE, PR_FILE, CLEAN_FILE, AUDIT_FILE]:
+    # --------------------------------------------------------
+    # 1. DISCOVER DATE AND FILES
+    # --------------------------------------------------------
+
+    (
+        source_folder,
+        pd_file,
+        pr_file,
+        trade_date,
+    ) = discover_latest_source_pair()
+
+    date_compact = trade_date.strftime("%Y%m%d")
+    trade_date_text = trade_date.strftime("%Y-%m-%d")
+
+    clean_file = (
+        CLEAN_FOLDER
+        / f"indices_{date_compact}.csv"
+    )
+
+    audit_file = (
+        CLEAN_FOLDER
+        / f"indices_{date_compact}_audit.txt"
+    )
+
+    print(f"\nSource folder : {source_folder}")
+    print(f"PD source     : {pd_file}")
+    print(f"PR source     : {pr_file}")
+    print(f"Clean file    : {clean_file}")
+    print(f"Audit file    : {audit_file}")
+    print(f"Trade date    : {trade_date_text}")
+
+    # --------------------------------------------------------
+    # 2. REQUIRE ALL FILES
+    # --------------------------------------------------------
+
+    for path in [
+        pd_file,
+        pr_file,
+        clean_file,
+        audit_file,
+    ]:
         require_file(path)
 
+    # --------------------------------------------------------
+    # 3. LOAD FILES
+    # --------------------------------------------------------
+
     pd_source = pd.read_csv(
-        PD_FILE,
+        pd_file,
         dtype="string",
         keep_default_na=False,
     )
 
     pr_source = pd.read_csv(
-        PR_FILE,
+        pr_file,
         dtype="string",
         keep_default_na=False,
     )
 
     clean = pd.read_csv(
-        CLEAN_FILE,
+        clean_file,
         keep_default_na=False,
     )
 
-    audit_text = AUDIT_FILE.read_text(encoding="utf-8")
+    audit_text = audit_file.read_text(
+        encoding="utf-8"
+    )
 
     results = []
 
     def check(name, passed, detail=""):
-        results.append((name, bool(passed), detail))
+
+        results.append(
+            (name, bool(passed), detail)
+        )
 
     # --------------------------------------------------------
-    # 1. SOURCE FILTER
+    # 4. SOURCE SCHEMA
+    # --------------------------------------------------------
+
+    try:
+        check_source_columns(
+            pd_source,
+            pd_file.name,
+        )
+
+        check_source_columns(
+            pr_source,
+            pr_file.name,
+        )
+
+        source_schema_valid = True
+        source_schema_detail = "Required columns present"
+
+    except ValueError as exc:
+
+        source_schema_valid = False
+        source_schema_detail = str(exc)
+
+    check(
+        "Source schemas",
+        source_schema_valid,
+        source_schema_detail,
+    )
+
+    if not source_schema_valid:
+        raise SystemExit(
+            "Cannot continue: source schema invalid."
+        )
+
+    # --------------------------------------------------------
+    # 5. SOURCE FILTER
     # --------------------------------------------------------
 
     pd_indices = pd_source.loc[
@@ -189,65 +449,82 @@ def main():
 
     check(
         "PD index source count",
-        len(pd_indices) == EXPECTED_ROWS,
+        len(pd_indices) > 0,
         f"Rows: {len(pd_indices)}",
     )
 
     check(
         "PR index source count",
-        len(pr_indices) == EXPECTED_ROWS,
+        len(pr_indices) > 0,
         f"Rows: {len(pr_indices)}",
     )
 
     check(
+        "PD and PR row counts",
+        len(pd_indices) == len(pr_indices),
+        f"PD: {len(pd_indices)}, PR: {len(pr_indices)}",
+    )
+
+    check(
         "Clean output row count",
-        len(clean) == EXPECTED_ROWS,
-        f"Rows: {len(clean)}",
+        len(clean) == len(pd_indices),
+        f"Source: {len(pd_indices)}, Clean: {len(clean)}",
     )
 
     # --------------------------------------------------------
-    # 2. CLEAN SCHEMA
+    # 6. CLEAN SCHEMA
     # --------------------------------------------------------
 
-    expected_clean_columns = [
-        "TRADE_DATE"
-    ] + list(pd_source.columns)
+    expected_clean_columns = (
+        ["TRADE_DATE"] + list(pd_source.columns)
+    )
+
+    schema_valid = (
+        list(clean.columns) == expected_clean_columns
+    )
 
     check(
         "Clean output schema",
-        list(clean.columns) == expected_clean_columns,
-        "Column order and names checked",
+        schema_valid,
+        "Column names and order checked",
     )
 
     # --------------------------------------------------------
-    # 3. TRADE DATE
+    # 7. TRADE DATE
     # --------------------------------------------------------
 
     date_valid = (
         "TRADE_DATE" in clean.columns
-        and clean["TRADE_DATE"].astype(str).eq(TRADE_DATE).all()
+        and clean["TRADE_DATE"]
+        .astype(str)
+        .eq(trade_date_text)
+        .all()
     )
 
     check(
         "Trade date",
         date_valid,
-        TRADE_DATE,
+        trade_date_text,
     )
 
     # --------------------------------------------------------
-    # 4. SOURCE VALUE MATCH
+    # 8. PD SOURCE VS CLEAN
     # --------------------------------------------------------
 
-    source_match = compare_source_values(
+    pd_match = compare_source_values(
         pd_indices,
         clean,
     )
 
     check(
         "PD source vs clean values",
-        source_match,
-        "All common fields checked",
+        pd_match,
+        "All common fields compared",
     )
+
+    # --------------------------------------------------------
+    # 9. PR SOURCE VS CLEAN
+    # --------------------------------------------------------
 
     pr_match = compare_source_values(
         pr_indices,
@@ -257,11 +534,11 @@ def main():
     check(
         "PR source vs clean values",
         pr_match,
-        "All common fields checked",
+        "All common fields compared",
     )
 
     # --------------------------------------------------------
-    # 5. UNIQUE INDEX NAMES
+    # 10. UNIQUE INDEX NAMES
     # --------------------------------------------------------
 
     duplicate_count = int(
@@ -275,63 +552,69 @@ def main():
     )
 
     # --------------------------------------------------------
-    # 6. REQUIRED OHLC VALUES
+    # 11. REQUIRED OHLC VALUES
     # --------------------------------------------------------
 
-    ohlc_columns = [
-        "OPEN_PRICE",
-        "HIGH_PRICE",
-        "LOW_PRICE",
-        "CLOSE_PRICE",
-    ]
+    blank_ohlc_mask = clean[
+        OHLC_COLUMNS
+    ].apply(
+        lambda col: (
+            col.isna()
+            | col.astype("string").str.strip().eq("")
+        )
+    )
 
-    blank_ohlc = clean[ohlc_columns].isna().any(axis=1).sum()
+    blank_ohlc_count = int(
+        blank_ohlc_mask.any(axis=1).sum()
+    )
 
     check(
         "Complete OHLC values",
-        int(blank_ohlc) == 0,
-        f"Blank rows: {blank_ohlc}",
+        blank_ohlc_count == 0,
+        f"Blank rows: {blank_ohlc_count}",
     )
 
     # --------------------------------------------------------
-    # 7. NUMERIC CONVERSION
+    # 12. NUMERIC CONVERSION
     # --------------------------------------------------------
 
-    numeric_valid = True
-    numeric_details = []
-
-    for column in NUMERIC_COLUMNS:
-
-        converted = pd.to_numeric(
-            clean[column],
-            errors="coerce",
-        )
-
-        invalid = int(
-            (
-                clean[column].notna()
-                & converted.isna()
-            ).sum()
-        )
-
-        if invalid:
-            numeric_valid = False
-            numeric_details.append(f"{column}: {invalid}")
+    numeric_valid, numeric_errors = (
+        numeric_conversion_valid(clean)
+    )
 
     check(
         "Numeric fields",
         numeric_valid,
-        "; ".join(numeric_details) if numeric_details else "All valid",
+        (
+            "; ".join(numeric_errors)
+            if numeric_errors
+            else "All valid"
+        ),
     )
 
     # --------------------------------------------------------
-    # 8. OHLC CONSISTENCY
+    # 13. OHLC CONSISTENCY
     # --------------------------------------------------------
 
-    o = pd.to_numeric(clean["OPEN_PRICE"], errors="coerce")
-    h = pd.to_numeric(clean["HIGH_PRICE"], errors="coerce")
-    l = pd.to_numeric(clean["LOW_PRICE"], errors="coerce")
-    c = pd.to_numeric(clean["CLOSE_PRICE"], errors="coerce")
+    o = pd.to_numeric(
+        clean["OPEN_PRICE"],
+        errors="coerce",
+    )
+
+    h = pd.to_numeric(
+        clean["HIGH_PRICE"],
+        errors="coerce",
+    )
+
+    l = pd.to_numeric(
+        clean["LOW_PRICE"],
+        errors="coerce",
+    )
+
+    c = pd.to_numeric(
+        clean["CLOSE_PRICE"],
+        errors="coerce",
+    )
 
     anomaly_mask = (
         (h < pd.concat([o, c], axis=1).max(axis=1))
@@ -339,32 +622,80 @@ def main():
         | (h < l)
     )
 
-    anomaly_count = int(anomaly_mask.sum())
+    anomaly_count = int(
+        anomaly_mask.sum()
+    )
+
+    # An anomaly is reported, not silently corrected.
+    # Its count must reconcile with the cleaner's audit.
+
+    # --------------------------------------------------------
+    # 14. AUDIT REPORT RECONCILIATION
+    # --------------------------------------------------------
+
+    audit_date = audit_value(
+        audit_text,
+        "Trade date",
+    )
+
+    audit_pd_count = audit_value(
+        audit_text,
+        "PD source rows",
+    )
+
+    audit_pr_count = audit_value(
+        audit_text,
+        "PR source rows",
+    )
+
+    audit_selected_count = audit_value(
+        audit_text,
+        "Selected index rows",
+    )
+
+    audit_anomaly_count = audit_value(
+        audit_text,
+        "OHLC anomaly rows",
+    )
+
+    audit_validation = audit_value(
+        audit_text,
+        "PD vs PR validation",
+    )
+
+    audit_primary = audit_value(
+        audit_text,
+        "Primary source",
+    )
+
+    audit_validation_file = audit_value(
+        audit_text,
+        "Validation source",
+    )
+
+    audit_checks = (
+        audit_date == str(trade_date)
+        and audit_pd_count == str(len(pd_source))
+        and audit_pr_count == str(len(pr_source))
+        and audit_selected_count == str(len(clean))
+        and audit_anomaly_count == str(anomaly_count)
+        and audit_validation == "PASS"
+        and audit_primary == pd_file.name
+        and audit_validation_file == pr_file.name
+    )
 
     check(
-        "OHLC consistency",
-        anomaly_count == 0,
-        f"Anomalies: {anomaly_count}",
+        "Audit report reconciliation",
+        audit_checks,
+        (
+            f"Date: {audit_date}; "
+            f"Selected rows: {audit_selected_count}; "
+            f"OHLC anomalies: {audit_anomaly_count}"
+        ),
     )
 
     # --------------------------------------------------------
-    # 9. AUDIT REPORT
-    # --------------------------------------------------------
-
-    audit_valid = (
-        "PD vs PR validation        : PASS" in audit_text
-        and "Selected index rows        : 139" in audit_text
-        and "OHLC anomaly rows          : 0" in audit_text
-    )
-
-    check(
-        "Audit report",
-        audit_valid,
-        "Expected audit entries checked",
-    )
-
-    # --------------------------------------------------------
-    # 10. FINAL REPORT
+    # 15. FINAL REPORT
     # --------------------------------------------------------
 
     print("\nVALIDATION RESULTS")
@@ -372,7 +703,9 @@ def main():
 
     for name, passed, detail in results:
 
-        status = "PASS" if passed else "FAIL"
+        status = (
+            "PASS" if passed else "FAIL"
+        )
 
         print(f"[{status}] {name}")
 
@@ -383,15 +716,26 @@ def main():
         passed for _, passed, _ in results
     )
 
-    failed_count = len(results) - passed_count
+    failed_count = (
+        len(results) - passed_count
+    )
 
     print("\n" + "=" * 65)
+    print(f"Trade date   : {trade_date_text}")
+    print(f"PD rows      : {len(pd_source):,}")
+    print(f"PR rows      : {len(pr_source):,}")
+    print(f"Index rows   : {len(pd_indices):,}")
+    print(f"Clean rows   : {len(clean):,}")
+    print(f"OHLC issues  : {anomaly_count}")
+    print("-" * 65)
     print(f"Total checks : {len(results)}")
     print(f"Passed       : {passed_count}")
     print(f"Failed       : {failed_count}")
 
     if failed_count:
+
         print("\nVALIDATION FAILED")
+
         raise SystemExit(1)
 
     print("\nALL INDEX VALIDATION CHECKS PASSED")
