@@ -3,7 +3,7 @@ import re
 import sys
 
 import pandas as pd
-
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 
 # ============================================================
 # ROLLOVERFORGE
@@ -246,7 +246,71 @@ def identify_financial_columns(
         "historical_rollover": next(iter(historical_rollover_candidates)),
         "historical_cost": next(iter(historical_cost_candidates)),
     }
+def truncate_to_two_decimals(value):
+    """
+    Truncate numeric values to exactly 2 decimal places.
+    Does NOT round.
+    """
 
+    if pd.isna(value):
+        return pd.NA
+
+    try:
+        number = Decimal(str(value))
+
+        return format(
+            number.quantize(
+                Decimal("0.01"),
+                rounding=ROUND_DOWN
+            ),
+            ".2f"
+        )
+
+    except (InvalidOperation, ValueError):
+        raise ValueError(
+            f"Invalid numeric value during decimal formatting: {value}"
+        )
+
+
+def format_financial_columns(
+    df: pd.DataFrame,
+    financial_columns: dict[str, str],
+) -> pd.DataFrame:
+    """
+    Truncate financial display values to 2 decimal places.
+
+    RANK remains an integer.
+    No financial calculations are performed.
+    """
+
+    result = df.copy()
+
+    decimal_columns = [
+        "SPOT",
+        "M_O_M",
+        "FUTURE_PRICE",
+        "BASIS",
+        financial_columns["current_rollover"],
+        "AVG_ROLL_6M",
+        financial_columns["current_cost"],
+        "AVG_COST_6M",
+        "DIFF",
+        financial_columns["historical_rollover"],
+        financial_columns["historical_cost"],
+    ]
+
+    for column in decimal_columns:
+
+        if column not in result.columns:
+            raise ValueError(
+                f"Financial formatting column missing: {column}"
+            )
+
+        result[column] = result[column].map(
+            truncate_to_two_decimals
+        )
+
+    return result
 
 # ------------------------------------------------------------
 # SECTION 4: LOAD FINAL ROLLOVER REPORT
@@ -281,6 +345,8 @@ def load_rollover_report(
         raise ValueError("Duplicate symbols in rollover report.")
 
     financial_columns = identify_financial_columns(df, report_date)
+
+    df = format_financial_columns(df, financial_columns)
 
     return df, financial_columns
 
@@ -544,10 +610,33 @@ def main() -> int:
             financial_columns,
         )
 
-        # Step E: Arrange report sector-wise.
+        # Step E: Format financial values to 2 decimal places.
+        # Truncation only. No rounding. RANK remains unchanged.
+
+        result = format_financial_columns(
+            result,
+            financial_columns,
+        )
+
+        # Step F: Arrange report sector-wise.
+        # Step E: Format financial values to 2 decimal places.
+        # Truncation only. No rounding.
+
+        result = format_financial_columns(
+            result,
+            financial_columns,
+        )
+
+        # Step F: Arrange report sector-wise.
         result = arrange_sector_report(result)
 
-        # Step F: Save report.
+        # Step G: Keep RANK as an integer.
+        result["RANK"] = pd.to_numeric(
+            result["RANK"],
+            errors="raise",
+        ).astype("Int64")
+
+        # Step H: Save report.
         FEATURES_DIR.mkdir(
             parents=True,
             exist_ok=True,
